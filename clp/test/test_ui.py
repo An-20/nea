@@ -1,0 +1,298 @@
+from __future__ import annotations
+
+import traceback
+import typing
+
+import customtkinter as ctk
+
+if typing.TYPE_CHECKING:
+    from clp.ui.ui_app import App
+
+from clp.cas import (
+    LatexFormatter,
+    Simplifier,
+    Differentiator,
+    Integrator,
+    MathsParser,
+    SymbolExpr,
+)
+from clp.skill import SKILLS
+from clp.ui.ui_common import AppFrameABC
+from clp.ui.ui_common_frames import LatexCanvasFrame, ItemListFrame
+from clp.ui.ui_utils import pretty_print_datetime
+from clp.test.test_classes import TestOutcome
+from clp.test.test_instances import TESTS
+
+
+class TestMenuFrame(AppFrameABC):
+
+    def __init__(self, parent: ctk.CTkFrame, controller: "App"):
+        super().__init__(parent, controller, "Calculus Learning Platform Tests")
+        test_frames = {
+            "Maths Input Tests": "MathsInputTestFrame",
+            "Skill Tests": "SkillTestFrame",
+            "CAS Tests": "CASTestFrame",
+        }
+
+        self.buttons = []
+        for frame_name_pretty, frame_name in test_frames.items():
+            button = ctk.CTkButton(
+                self,
+                text=frame_name_pretty,
+                command=lambda f=frame_name: controller.navigator_push(f),
+            )
+            button.grid(pady=10)
+            self.buttons.append(button)
+
+    def on_load(self):
+        pass
+
+
+class MathsInputTestFrame(AppFrameABC):
+
+    def __init__(self, parent: ctk.CTkFrame, controller: "App"):
+        super().__init__(parent, controller, "INTERNAL TESTS")
+        self.q_canvas = LatexCanvasFrame(self, "Input:")
+        self.q_canvas.grid()
+
+        self.text_entry = ctk.CTkEntry(
+            self, width=250, placeholder_text="Enter input here"
+        )
+        self.text_entry.grid(pady=10)
+        self.text_entry.bind("<KeyRelease>", self.preview)
+        self.a_canvas = LatexCanvasFrame(self, "Output:")
+        self.a_canvas.grid()
+
+        self.diff_button = ctk.CTkButton(
+            self, text="Differentiate", command=lambda: self.on_button(True)
+        )
+        self.diff_button.grid(pady=10)
+        self.int_button = ctk.CTkButton(
+            self, text="Integrate", command=lambda: self.on_button(False)
+        )
+        self.int_button.grid(pady=10)
+
+        self.__user_expr = None
+
+    def preview(self, _event):
+        text = self.text_entry.get()
+        try:
+            parser = MathsParser.from_str(text)
+            expr = parser.parse()
+            self.__user_expr = Simplifier.simplify(expr)
+            previewed = LatexFormatter(reorder=False).visit(expr)
+            self.q_canvas.draw(f"${previewed}$")
+        except Exception as e:
+            print(e)
+
+    def on_button(self, diff: bool):
+        if not self.__user_expr:
+            return
+        if diff:
+            expr = Differentiator.diff(self.__user_expr, SymbolExpr("x"))
+        else:
+            expr = Integrator.inte(self.__user_expr, SymbolExpr("x"))
+        if not expr:
+            return
+        simp = Simplifier.simplify(expr)
+        simp = Simplifier.simplify(simp)
+        fmt = LatexFormatter.format(simp)
+        self.a_canvas.draw(f"${fmt}$")
+
+    def on_load(self):
+        pass
+
+
+class SkillTestFrame(AppFrameABC):
+
+    def __init__(self, parent: ctk.CTkFrame, controller: "App"):
+        super().__init__(parent, controller, "SKILL TESTS")
+        self.skill_name_label, self.skill_name_combobox = self._make_label_and_combobox(
+            "Skill:", [x.__name__ for x in SKILLS]
+        )
+        self.skill_level_label, self.skill_level_entry = self._make_label_and_entry(
+            "Skill level:"
+        )
+        self.question_canvas = LatexCanvasFrame(
+            self, "Question:", figure_size=(10, 2.0), figure_origin=(0.0, 0.15)
+        )
+        self.question_canvas.grid(pady=5)
+        self.answer_canvas = LatexCanvasFrame(
+            self, "Answer:", figure_size=(10, 1.2), figure_origin=(0.0, 0.35)
+        )
+        self.answer_canvas.grid(pady=5)
+        self.generate_button = ctk.CTkButton(
+            self, text="Generate", command=self.generate
+        )
+        self.generate_button.grid(pady=5)
+
+    def on_load(self):
+        pass
+
+    def generate(self):
+        skill_level = int(self.skill_level_entry.get())
+        if skill_level not in [1, 2, 3, 4]:
+            return
+        skill_name = self.skill_name_combobox.get()
+        skill = [x for x in SKILLS if x.__name__ == skill_name][0]
+
+        try:
+            question = skill.generate(level=skill_level)
+            self.question_canvas.draw(
+                f"${question.question_latex}$\nHint: {question.hint_latex}"
+            )
+            self.answer_canvas.draw(f"  ${question.answer_latex}$")
+        except Exception as _:
+            # Exceptions can occur occasionally during question generation, for example
+            # the Integrator may not be able to integrate some expressions. In the main
+            # program, this is perfectly fine and questions are simply regenerated by
+            # the QuestionResolver.
+            print(f"Exception during question generation: {traceback.print_exc()}")
+
+
+class CASTestItem(ctk.CTkFrame):
+
+    def __init__(self, parent: ctk.CTkFrame, controller: "App", datum: TestOutcome):
+        super().__init__(parent)
+        self.controller = controller
+        self.grid_columnconfigure(index=0, weight=1)
+
+        self.test_label = ctk.CTkLabel(
+            self, text=f"Test {datum['test_ref']}", width=100
+        )
+        self.is_pass_label = ctk.CTkLabel(
+            self,
+            text="PASS" if datum["is_pass"] else "FAIL",
+            corner_radius=5,
+            fg_color="#c0f0a1" if datum["is_pass"] else "#db9691",
+            width=75,
+        )
+        self.test_label.grid(row=0, column=0, padx=5, pady=5)
+        self.is_pass_label.grid(row=0, column=1, padx=25, pady=5)
+
+
+class CASTestReviewFrame(AppFrameABC):
+
+    def __init__(self, parent: ctk.CTkFrame, controller: "App"):
+        super().__init__(parent, controller, None)
+
+        self.info_label = ctk.CTkLabel(self, text="")
+        self.info_label.grid(pady=5)
+
+        self.test_input_canvas = LatexCanvasFrame(
+            self, "Test Input:", figure_size=(10, 2.0), figure_origin=(0.0, 0.15)
+        )
+        self.expected_output_canvas = LatexCanvasFrame(
+            self, "Expected Output:", figure_size=(10, 1.2), figure_origin=(0.0, 0.5)
+        )
+        self.actual_output_canvas = LatexCanvasFrame(
+            self, "Actual Output:", figure_size=(10, 1.2), figure_origin=(0.0, 0.5)
+        )
+        self.test_input_canvas.grid()
+        self.expected_output_canvas.grid()
+        self.actual_output_canvas.grid()
+
+        self.feedback_label = ctk.CTkLabel(self, text="")
+        self.feedback_label.grid(pady=5)
+
+        self.button_area = ctk.CTkFrame(self)
+        self.button_area.grid_rowconfigure(0, weight=1)
+        self.prev_button = ctk.CTkButton(
+            self.button_area, text="Previous", command=self.__prev, width=75
+        )
+        self.test_number_label = ctk.CTkLabel(self.button_area, text="")
+        self.next_button = ctk.CTkButton(
+            self.button_area, text="Next", command=self.__next, width=75
+        )
+        self.prev_button.grid(row=0, column=0, padx=10, pady=5)
+        self.test_number_label.grid(row=0, column=1, padx=10, pady=5)
+        self.next_button.grid(row=0, column=2, padx=10, pady=5)
+        self.button_area.grid(padx=5, pady=5)
+
+        self.__outcomes: list[TestOutcome] = []
+        self.__outcome_idx: int = 0
+
+    def update_outcomes(self, outcomes: list[TestOutcome]):
+        self.__outcomes = outcomes
+        self.__outcome_idx = 0
+        self.draw()
+
+    def __next(self):
+        if self.__outcome_idx >= len(self.__outcomes) - 1:
+            return
+        self.__outcome_idx += 1
+        self.draw()
+
+    def __prev(self):
+        if self.__outcome_idx <= 0:
+            return
+        self.__outcome_idx -= 1
+        self.draw()
+
+    def draw(self):
+        if not self.__outcomes:
+            self.info_label.configure(text="No tests to show.")
+            self.test_input_canvas.clear()
+            self.expected_output_canvas.clear()
+            self.actual_output_canvas.clear()
+            self.feedback_label.configure(text="")
+            self.test_number_label.configure(text="No tests to show.")
+            return
+
+        outcome = self.__outcomes[self.__outcome_idx]
+
+        self.test_input_canvas.draw(f"${outcome['test_input_str']}$")
+        self.expected_output_canvas.draw(f"${outcome['expected_output_str']}$")
+        self.actual_output_canvas.draw(f"${outcome['test_output_str']}$")
+
+        test_datetime_pretty = pretty_print_datetime(
+            outcome["test_datetime"], include_seconds=True
+        )
+        test_time_ms = f"{outcome['test_elapsed_time_ns']/1e6:.3f}"
+        self.info_label.configure(
+            text=f"CAS Test {outcome['test_ref']}\n"
+            f"Ran: {test_datetime_pretty} (in {test_time_ms} ms)"
+        )
+        pass_fail = "PASS" if outcome["is_pass"] else "FAIL"
+        self.feedback_label.configure(text=pass_fail)
+        self.test_number_label.configure(
+            text=f"Showing test number {self.__outcome_idx + 1} "
+            f"of {len(self.__outcomes)}"
+        )
+
+    def on_load(self):
+        pass
+
+
+class CASTestFrame(AppFrameABC):
+
+    def __init__(self, parent: ctk.CTkFrame, controller: "App"):
+        super().__init__(parent, controller, "CAS TESTS")
+        self.grid_columnconfigure(index=0, weight=0)
+        self.grid_columnconfigure(index=1, weight=1)
+
+        self.test_button = ctk.CTkButton(self, text="Run tests", command=self.on_run)
+        self.test_button.grid(row=1, column=0, pady=5)
+        self.__test_outcomes = []
+
+        self.test_items = ItemListFrame(
+            self, controller, CASTestItem, "No tests to display."
+        )
+        self.test_review_frame = CASTestReviewFrame(self, controller)
+
+        self.test_items.grid(row=2, column=0, sticky="nsew", padx=20, pady=20)
+        self.test_review_frame.grid(row=2, column=1, sticky="nsew", padx=20, pady=20)
+
+    def on_run(self):
+        self.__test_outcomes = []
+        for test in TESTS:
+            self.__test_outcomes.append(test.run())
+        self.draw()
+
+    def draw(self):
+        if self.__test_outcomes:
+            self.test_items.update_data(self.__test_outcomes)
+            self.test_review_frame.update_outcomes(self.__test_outcomes)
+
+    def on_load(self):
+        pass
